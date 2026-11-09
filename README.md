@@ -125,6 +125,43 @@ dsh plugin --profile web add .
 
 Either form records the package in the profile's `dsh.profile.bundles`, which is what mounts the Host half and serves the client bundle.
 
+## OpenDesign concatenated-arguments recovery / 参数拼接失败恢复
+
+`concatenatedArguments.enabled` defaults to `true`, with an **exact route allowlist**
+`concatenatedArguments.providers: ['open-design-go']`. Change that list in the ADAPT
+card if your OpenDesign provider id differs, or disable the switch / empty the list.
+No model-name or provider-substring matching is used.
+
+On DSH 0.2.2-rc.1, pi-ai rejects a finished call whose arguments are two or more
+concatenated JSON objects with `MALFORMED_RESPONSE`. This happens **before tools
+execute**, not in the tool execution middleware. The plugin strictly recognizes
+that error and permits **one extra request per signal/turn/step/route** through
+`agent/request-error`. Existing downstream decisions take priority; cancellation,
+other errors, unlisted routes, and a second failure keep the original outcome.
+Tracking is bounded to 128 recovery keys per signal (then fails closed).
+
+It never truncates, merges, splits, or guesses tool calls from malformed arguments;
+never recodes this as context overflow; never modifies provider configuration or
+replays executed tools. Additional requests can incur provider charges and may
+fail again. `/api/tool-adapt/status` reports `concatenatedArguments.retries` (requests
+initiated, **not successes**) and scalar metadata only, not raw arguments.
+
+**中文：**此功能是偶发失败的一次性恢复，不是网关根因修复。默认仅匹配
+`open-design-go`；不同名称需在设置里填写精确路由 id。失败响应不会执行工具，
+原始参数不会被拆分、合并或截断，也不会触发压缩。每步最多额外请求一次，
+再次失败保留原错误；有额外请求费用。状态计数表示发起重试，不表示成功。
+底层流式适配器优先按 tool-call index 归并。公开的
+[OpenDesign #9369](https://github.com/nexu-io/open-design/issues/9369)
+已附同网关、同模型不同调用复用 index 的 SSE 证据；这支持网关协议转换缺陷的定位，
+但不代表本插件已经修复网关，也不能替代每个用户失败请求的原始响应取证。
+
+Verification scope: fixture tests, the exact installed adapter contract, and an
+isolated DSH 0.2.2-rc.1 cold start using the packed release. The settings card was
+rendered in a browser; a synthetic local SSE provider exercised malformed-response
+recovery through one retry, a valid tool result, and a completed reply. This does
+not claim a live OpenDesign wire diagnosis or a gateway fix. Older hosts without
+this error/event contract do not get recovery.
+
 ## Config
 
 The mounting row (in this package's `cordis.patch.yml`) passes

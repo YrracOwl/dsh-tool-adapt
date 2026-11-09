@@ -255,7 +255,8 @@ test('the recovery is observable on /status and on the settings card', () => {
 })
 
 test('the observe-only listener stays separate and stays observe-only', () => {
-  assert.equal([...indexSource.matchAll(/ctx\.on\('agent\/request-error'/g)].length, 2, 'one observer plus the one relabel listener')
+  assert.equal([...indexSource.matchAll(/ctx\.on\('agent\/request-error'/g)].length, 3, 'observer, overflow relabel and independent concatenated-arguments recovery')
+  assert.match(indexSource, /ctx\.on\('agent\/request-error', handleConcatenatedArguments\)/)
   // The observer is still the first registration in source order, still returns
   // the downstream action and never decides.
   const observer = indexSource.slice(indexSource.indexOf("ctx.on('agent/request-error'"))
