@@ -9,6 +9,11 @@ const root = process.env.DSH_CHECKOUT
 const adapterFile = root && path.join(root, 'node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js')
 const parserFile = root && path.join(root, 'node_modules/@earendil-works/pi-ai/dist/utils/json-parse.js')
 const available = adapterFile && parserFile && fs.existsSync(adapterFile) && fs.existsSync(parserFile)
+// Derive the expectation from the adapter version, not the implementation under test.
+const adapterVersion = available && JSON.parse(fs.readFileSync(path.join(path.dirname(adapterFile), '../package.json'), 'utf8')).version
+const expectedCode = adapterVersion && /^0\.3\./.test(adapterVersion)
+  ? 'INVALID_TOOL_ARGUMENTS'
+  : 'MALFORMED_RESPONSE'
 
 test('installed pi-ai parser and adapter reject concatenation before a bounded retry (synthetic provider events)', { skip: !available }, async () => {
   const { PiAiAdapter } = await import(pathToFileURL(adapterFile).href)
@@ -42,12 +47,16 @@ test('installed pi-ai parser and adapter reject concatenation before a bounded r
     } catch (error) { return { chunks, failure: { code: error.code, message: error.message } } }
   }
   const failed = await run()
-  assert.equal(failed.failure.code, 'MALFORMED_RESPONSE')
+  assert.equal(failed.failure.code, expectedCode)
   assert.match(failed.failure.message, /Received arguments:/)
   assert.equal(failed.chunks.some((x) => x.type === 'finish'), false)
   assert.equal(failed.chunks.some((x) => x.type === 'block-end'), false, 'invalid tool call never becomes a finished block')
   const payload = { signal, turn: 1, step: 1, provider, failure: failed.failure }
-  assert.deepEqual(await handler(payload, async () => undefined), { kind: 'retry' })
+  // Exercise ownership with the code the installed adapter actually emits.
+  // The default 0.2.2 policy does not include MALFORMED_RESPONSE.
+  const hostPolicy = { mode: 'normal', maxRetries: 5, retryableCodes: [expectedCode] }
+  assert.equal(await handler({ ...payload, retryPolicy: hostPolicy }, async () => undefined), undefined, 'host retry policy owns the code')
+  assert.deepEqual(await handler(payload, async () => undefined), { kind: 'retry' }, 'hosts without a policy still get the one-shot fallback')
   const failedAgain = await run()
   assert.equal(await handler({ ...payload, failure: failedAgain.failure }, async () => undefined), undefined)
   argumentsText = '{"file_path":"one.txt"}'

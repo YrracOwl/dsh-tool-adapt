@@ -6,8 +6,8 @@ import { DEFAULT_CONFIG, validateConfig } from '../lib/config.js'
 import { Config, apply } from '../lib/index.js'
 
 const raw = '{"file_path":"sample-one.txt"}{"file_path":"sample-two.txt"}'
-function failure(args = raw, tool = 'read') {
-  return { code: 'MALFORMED_RESPONSE', message: `Tool call "${tool}": Unexpected non-whitespace character after JSON at position 30 (line 1 column 31)\n\nReceived arguments:\n${args}` }
+function failure(args = raw, tool = 'read', code = 'INVALID_TOOL_ARGUMENTS') {
+  return { code, message: `Tool call "${tool}": Unexpected non-whitespace character after JSON at position 30 (line 1 column 31)\n\nReceived arguments:\n${args}` }
 }
 function payload(overrides = {}) {
   return { signal: new AbortController().signal, turn: 1, step: 2, provider: 'open-design-go', failure: failure(), ...overrides }
@@ -25,11 +25,17 @@ test('recognizes same-tool and mixed-tool-shaped concatenated arguments without 
   assert.equal(concatenatedArgumentsFailure(failure(` \n${escaped}\t{} \r\n`)).objects, 2)
 })
 
+test('recognizes both host error codes for the same concatenation shape', () => {
+  assert.deepEqual(concatenatedArgumentsFailure(failure()), { tool: 'read', objects: 2 })
+  assert.deepEqual(concatenatedArgumentsFailure(failure(raw, 'read', 'MALFORMED_RESPONSE')), { tool: 'read', objects: 2 })
+  assert.deepEqual(concatenatedArgumentsFailure(failure(raw, 'pwsh', 'INVALID_TOOL_ARGUMENTS')), { tool: 'pwsh', objects: 2 })
+})
+
 test('declines unrelated, partial, non-object, over-limit or malformed JSON without prefix salvage', () => {
   for (const args of ['{}', '{} trailing', '{}[]', '{}{"x":', '{}{broken}', '{"x":1,}{}', '{"x": [}{}', '{}'.repeat(17), JSON.stringify({ text: 'a'.repeat(256 * 1024) }) + '{}']) {
     assert.equal(concatenatedArgumentsFailure(failure(args)), undefined, args.slice(0, 60))
   }
-  for (const f of [null, {}, { ...failure(), code: 'INVALID_ARGS' }, { ...failure(), code: 'CONTEXT_WINDOW_EXCEEDED' }, { ...failure(), message: 'unexpected end of JSON' }]) {
+  for (const f of [null, {}, { ...failure(), code: 'INVALID_ARGS' }, { ...failure(), code: 'CONTEXT_WINDOW_EXCEEDED' }, { ...failure(), message: 'unexpected end of JSON' }, { ...failure(), message: 'Tool call "read": Tool arguments must be a JSON object\n\nReceived arguments:\n{}' }]) {
     assert.equal(concatenatedArgumentsFailure(f), undefined)
   }
 })
@@ -63,6 +69,39 @@ test('honors cancellation, hot settings, exact route ids and missing identity', 
   assert.deepEqual(await handler(p, async () => undefined), { kind: 'retry' })
   const controller = new AbortController()
   assert.equal(await handler(payload({ signal: controller.signal }), async () => { controller.abort(); return undefined }), undefined)
+})
+
+test('defers to the host retry policy so its budget is never extended', async () => {
+  const backoff = Object.freeze({ initialDelayMs: 500, maxDelayMs: 10000, jitterRatio: 0.1 })
+  const rcNormal = Object.freeze({
+    mode: 'normal',
+    maxRetries: 5,
+    retryableCodes: Object.freeze(['EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT']),
+    backoff,
+  })
+  for (const retryPolicy of [
+    rcNormal,
+    { ...rcNormal, maxRetries: 0 },
+    { mode: 'always', backoff },
+  ]) {
+    const { handler, retries } = harness()
+    assert.equal(await handler(payload({ retryPolicy }), async () => undefined), undefined)
+    assert.equal(retries.length, 0)
+  }
+  const outer = harness()
+  assert.deepEqual(await outer.handler(payload({ retryPolicy: rcNormal }), async () => ({ kind: 'retry' })), { kind: 'retry' })
+  assert.equal(outer.retries.length, 0)
+})
+
+test('still recovers when the route policy excludes the code or the host has no policy', async () => {
+  // dsh-llm 0.2.2-rc.5 normal defaults: INVALID_TOOL_ARGUMENTS was not a code yet.
+  const legacyPolicy = { mode: 'normal', maxRetries: 5, retryableCodes: ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'] }
+  const { handler, retries } = harness()
+  assert.deepEqual(await handler(payload({ retryPolicy: legacyPolicy }), async () => undefined), { kind: 'retry' })
+  assert.equal(retries.length, 1)
+  const legacy = harness()
+  assert.deepEqual(await legacy.handler(payload(), async () => undefined), { kind: 'retry' })
+  assert.equal(legacy.retries.length, 1)
 })
 
 test('downstream decisions and exceptions win; a downstream retry consumes the allowance', async () => {

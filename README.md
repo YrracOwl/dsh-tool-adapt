@@ -1,5 +1,7 @@
 # dsh-tool-adapt
 
+**0.2.18 · DSH 0.3.0-rc.1** — Avoids retrying concatenated tool arguments twice when the host already handles recovery. 宿主已处理拼接参数重试时，插件不再重复重试。
+
 ## English
 
 **Portable settings transport** — the plugin now resolves its settings scope on both the `settingsScope` (≤ 0.1.5) and `configForms` (≥ 0.1.7-rc.1) hosts, so the Settings card and pill switch keep working across the rename.
@@ -132,13 +134,25 @@ Either form records the package in the profile's `dsh.profile.bundles`, which is
 card if your OpenDesign provider id differs, or disable the switch / empty the list.
 No model-name or provider-substring matching is used.
 
-On DSH 0.2.2-rc.1, pi-ai rejects a finished call whose arguments are two or more
-concatenated JSON objects with `MALFORMED_RESPONSE`. This happens **before tools
-execute**, not in the tool execution middleware. The plugin strictly recognizes
-that error and permits **one extra request per signal/turn/step/route** through
-`agent/request-error`. Existing downstream decisions take priority; cancellation,
-other errors, unlisted routes, and a second failure keep the original outcome.
-Tracking is bounded to 128 recovery keys per signal (then fails closed).
+On DSH 0.2.2-rc.5, pi-ai rejects a finished call whose arguments are
+two or more concatenated JSON objects with `MALFORMED_RESPONSE`; on DSH
+0.3.0-rc.1 the same shape is
+`INVALID_TOOL_ARGUMENTS`. This happens **before tools execute**, not in the tool
+execution middleware. The plugin strictly recognizes both codes and can permit
+**one extra request per signal/turn/step/route** through `agent/request-error`.
+
+Recovery is host-first. DSH 0.3.0's default `retryPolicy` already retries
+`INVALID_TOOL_ARGUMENTS` (up to 5 retries, 500 ms initial backoff).
+Rather than relying on listener order, the plugin
+reads the resolved `retryPolicy` carried by `agent/request-error` and declines
+whenever the policy already owns the code — a `normal` policy whose
+`retryableCodes` contains it, or an `always` policy. That preserves the host's
+`maxRetries` budget and prevents a second plugin-initiated retry after it is
+exhausted. Only a route whose policy excludes the code, or an older host with no
+`retryPolicy`, gets the one-shot fallback. Existing downstream decisions still
+take priority; cancellation, other errors, unlisted routes, and a second failure
+keep the original outcome. Tracking is bounded to 128 recovery keys per signal
+(then fails closed).
 
 It never truncates, merges, splits, or guesses tool calls from malformed arguments;
 never recodes this as context overflow; never modifies provider configuration or
@@ -146,17 +160,24 @@ replays executed tools. Additional requests can incur provider charges and may
 fail again. `/api/tool-adapt/status` reports `concatenatedArguments.retries` (requests
 initiated, **not successes**) and scalar metadata only, not raw arguments.
 
-**中文：**此功能是偶发失败的一次性恢复，不是网关根因修复。默认仅匹配
-`open-design-go`；不同名称需在设置里填写精确路由 id。失败响应不会执行工具，
-原始参数不会被拆分、合并或截断，也不会触发压缩。每步最多额外请求一次，
-再次失败保留原错误；有额外请求费用。状态计数表示发起重试，不表示成功。
+**中文：**此功能是偶发失败的一次性恢复，不是网关根因修复。旧宿主报
+`MALFORMED_RESPONSE`，DSH 0.3.0-rc.1 报
+`INVALID_TOOL_ARGUMENTS`，两者都识别。默认仅匹配 `open-design-go`；不同名称需在
+设置里填写精确路由 id。DSH 0.3.0 默认由宿主重试该错误码（最多 5 次、500ms 起退避），
+插件读取事件上的 `retryPolicy`，只要宿主策略已包含该码（`normal` 的
+`retryableCodes` 或 `always`）就让宿主决定，不额外请求、也不突破宿主的
+`maxRetries` 预算；只有路由策略排除该码或旧宿主没有 `retryPolicy` 时才补一次。
+失败响应不会执行工具，原始参数不会被拆分、合并或截断，也不会触发压缩。
+只有插件自己发起的请求才计入状态计数，不代表成功；再次失败保留原错误；有请求费用。
 底层流式适配器优先按 tool-call index 归并。公开的
 [OpenDesign #9369](https://github.com/nexu-io/open-design/issues/9369)
 已附同网关、同模型不同调用复用 index 的 SSE 证据；这支持网关协议转换缺陷的定位，
 但不代表本插件已经修复网关，也不能替代每个用户失败请求的原始响应取证。
 
 Verification scope: fixture tests, the exact installed adapter contract, and an
-isolated DSH 0.2.2-rc.1 cold start using the packed release. The settings card was
+isolated DSH 0.2.2-rc.1 cold start using the packed release. The DSH 0.3.0-rc.1
+`retryPolicy` shape is pinned by unit fixtures; no live 0.3.0 cold start is
+claimed here. The settings card was
 rendered in a browser; a synthetic local SSE provider exercised malformed-response
 recovery through one retry, a valid tool result, and a completed reply. This does
 not claim a live OpenDesign wire diagnosis or a gateway fix. Older hosts without
